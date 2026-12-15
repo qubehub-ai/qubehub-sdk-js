@@ -23,11 +23,13 @@ QubeHub is built for property developers selling condos, townhomes, single-famil
 - **A live availability feed for your website.** Pull every unit with its status and price into your own site or a listings feed, then refresh only what changed with `updatedSince`. If you'd rather not build the UI, [qubehub-widgets](https://github.com/qubehub-ai/qubehub-widgets) embeds the live chessboard itself.
 - **CRM events into your BI pipeline.** Subscribe to lead, deal, contact, unit or project changes, receive a `POST` for each one, verify its signature with one function call (set a signing secret on the webhook) and load it into your warehouse or reporting tool.
 - **Lead exports for reporting.** Page through leads with `leads.listAll()` and feed them into the dashboards your head of sales already reads.
+- **Leads moved from your own system.** Change a lead's status, assignee or requirements with `leads.update()`, applied exactly as a manager's edit in the CRM, and put the units a buyer saved on your own site on their lead card with `leads.addInterests()`.
+- **Who is this buyer?** Ask by email or phone with `contacts.lookup()` before you open an account on your own portal: each matching contact with its leads, deals and owned units.
 
 What the package gives you:
 
 - Zero runtime dependencies. ESM. Node.js 18 or later (uses the global `fetch`).
-- Typed resource helpers for the common reads, a generic `request()` for everything else.
+- Typed resource helpers for the common reads and the lead writes, a generic `request()` for everything else.
 - An async iterator that walks paginated lists for you.
 - Constant-time webhook signature verification with replay protection.
 
@@ -74,10 +76,17 @@ for await (const unit of qubehub.units.listAll({ projectId: 12 })) {
 | `units.get(id)`, `units.getByExternalId(externalId)`¹ | `GET /api/data/v1/units/{id}`, `…/units/by-external-id/{externalId}` | `units:read` |
 | `leads.list()`, `leads.listAll()` | `GET /api/data/v1/leads` | `leads:read` |
 | `leads.get(id)` | `GET /api/data/v1/leads/{id}` | `leads:read` |
+| `leads.update(id, update)` | `PATCH /api/data/v1/leads/{id}` | `leads:write` |
+| `leads.getReference()` | `GET /api/data/v1/lead-reference` | `leads:read` |
+| `leads.listInterests(id)` | `GET /api/data/v1/leads/{id}/interests` | `leads:read` |
+| `leads.addInterests(id, items)`, `leads.removeInterests(id, items)` | `POST /api/data/v1/leads/{id}/interests`, `…/interests/remove` | `leads:write` |
+| `contacts.lookup({ email })`, `contacts.lookup({ phone })` | `GET /api/data/v1/contacts/lookup` | `leads:read` and `deals:read` |
 
 ¹ Addressing records by your own identifier (`getByExternalId()`, and the `externalId` and `hasExternalId` list filters) needs a key bound to an integration.
 
-The response types name the fields the SDK relies on; every record carries more, reachable as `unknown` through an index signature. For any other operation, call `request()` with a path relative to `/api/data/v1`:
+`leads:write` includes `leads:read`.
+
+The record types name the fields the SDK relies on; every record carries more, reachable as `unknown` through an index signature. For any other operation, call `request()` with a path relative to `/api/data/v1`:
 
 ```ts
 const deals = await qubehub.request<{ data: Array<{ id: number }> }>("GET", "/deals", {
@@ -85,7 +94,24 @@ const deals = await qubehub.request<{ data: Array<{ id: number }> }>("GET", "/de
 });
 ```
 
-The full, machine-readable reference is the OpenAPI document your tenant serves at `https://{your-tenant-host}/data-api-docs/swagger.json` (also returned as `openApiUrl` by `whoami()`).
+The machine-readable reference is the OpenAPI document your tenant serves at `https://{your-tenant-host}/data-api-docs/swagger.json` (also returned as `openApiUrl` by `whoami()`). It lists every operation and the fields of most responses, with two gaps: the single-record reads of leads, deals, agents and rental inquiries declare `data` as a free-form object, and every operation declares only a `200`, although a create and the two media calls answer `201`. For those, rely on the [Partner Data API guide](https://github.com/qubehub-ai/qubehub-docs/blob/main/docs/data-api.md).
+
+### Leads
+
+`leads.update()` is sparse: a field you leave out keeps its value, and a field is cleared only when you name it in `fieldMask`. Name a status by its id from `leads.getReference()`. The change is applied as a manager's edit, so it passes the workspace's transition rules, appears in the lead's history under your key, fires the `LEAD` webhook and starts the workspace's automations, which may message the buyer. It never changes who brought the lead or the buyer's name, phone or email.
+
+```ts
+const reference = await qubehub.leads.getReference();
+const lost = reference.statuses.find((status) => status.code === "LOST");
+if (lost) {
+  await qubehub.leads.update(42, { statusId: lost.id, lostReason: "BUDGET_MISMATCH", note: "Budget below the cheapest unit" });
+}
+
+// The units a buyer saved on your site, by the identifiers the unit reads return.
+await qubehub.leads.addInterests(42, [{ unitOriginalId: "acme-erp:U-A-1.01" }, { projectId: 128 }]);
+```
+
+A unit or project is named by exactly one of `unitId`, `unitOriginalId`, `projectId` or `projectOriginalId`, at most 100 per call. `originalId` is matched verbatim as the reads return it; a record your own integration wrote carries `{integration-slug}:{externalId}` there, not the bare `externalId`.
 
 ### Pagination
 
@@ -116,8 +142,11 @@ try {
 | 400 | none | A query value is invalid, such as an `updatedSince` that is not an ISO 8601 date or a `projectId` below 1. |
 | 401 | `UNAUTHENTICATED` | The key is missing, unknown, disabled, revoked or expired. |
 | 403 | `INSUFFICIENT_SCOPE` | The key lacks the operation's scope; `details` names the required and granted scopes. |
+| 404 | none, or a code such as `LEAD_NOT_FOUND` | No record with that id or identifier. |
+| 409 | `EXTERNAL_ID_TAKEN`, `UNIT_LOCKED_BY_DEAL`, `DUPLICATE_ACTIVE_LEAD`, … | The request conflicts with the record's current state. |
 | 422 | `VALIDATION_FAILED` | The request has the wrong shape; `details` names the fields. |
 | 422 | `INTEGRATION_REQUIRED` | The key is not bound to an integration, so it cannot address records by `externalId`. |
+| 422 | other codes, such as `UNKNOWN_REFERENCE` or `LOST_REASON_REQUIRED` | A business rule refused the value; a refused lead status lists what is missing in `details.violations`. |
 | 429 | `RATE_LIMITED` | Too many requests, either for this key or too many failed authentications from one IP address; `whoami().rateLimit` reports both limits. |
 
 Branch on `errorCode`, never on `message`: codes are stable, messages may change. `errorCode` is `null` when a response carries no code (for example, some `404` responses). `retryAfterSeconds` is set when the server sends a `Retry-After` header.
@@ -171,7 +200,7 @@ What to know about deliveries:
 QubeHub is the sales platform for real estate developers. It brings inventory and prices, buyers and deals, buyer messaging, a broker portal, marketing pages and a showroom of aerial tours, clickable master plans and 360° spins into one hub, where one live record for every unit feeds every price list, offer, portal and project page.
 
 **Does QubeHub have an API?**
-Yes. QubeHub has a Partner Data API that reads and writes projects, units, building structure and media, and reads leads, deals, agents and rental inquiries. Signed webhooks report record changes. Each API key holds only the scopes an admin picks, and the `qubehub` npm package is the official TypeScript SDK for it.
+Yes. QubeHub has a Partner Data API that reads and writes projects, units, building structure and media, reads and updates leads, finds a buyer's contact by email or phone, and reads deals, agents and rental inquiries. Signed webhooks report record changes. Each API key holds only the scopes an admin picks, and the `qubehub` npm package is the official TypeScript SDK for it.
 
 **Can I sync units and prices from my ERP into QubeHub?**
 Yes. The QubeHub Partner Data API addresses projects and units by your own external IDs, so an ERP or inventory system can create and update units, prices and sale status in QubeHub. The `qubehub` TypeScript SDK wraps the reads, and its `request()` method calls the write endpoints.

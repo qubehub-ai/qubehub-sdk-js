@@ -2,6 +2,14 @@
 
 All notable changes to this package are documented here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.2.0 (2026-12-15)
+
+- Lead writes: `leads.update()` (`PATCH /leads/{id}`, a sparse update of a lead's status, assignee, requirements and notes, applied as a manager's edit) and `leads.getReference()` (`GET /lead-reference`, the status ids, lost reasons and priorities an update may name). `leads.update()` needs `leads:write`; `leads.getReference()` needs `leads:read`.
+- A lead's interests: `leads.listInterests()`, `leads.addInterests()` and `leads.removeInterests()`, naming each unit or project by exactly one of `unitId`, `unitOriginalId`, `projectId` or `projectOriginalId`.
+- `contacts.lookup()` (`GET /contacts/lookup`) finds who a person is by email or phone: each matching contact with every phone and email, its leads, their deals and the units the person owns.
+- `LeadListItem` gains `statusId`, `referralAgencyId` and `referralAgencyName`.
+- `Unit.saleType` is typed as `UnitSaleType` (`SALE`, `RESERVED`, `SOLD`, `RESALE`, `UNAVAILABLE`) instead of `string`. Code that assigned it to a `string` keeps compiling; code that compared it against other strings no longer does.
+
 ## 0.1.0 (2026-11-05)
 
 First release.

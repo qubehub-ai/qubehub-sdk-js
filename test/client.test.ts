@@ -111,6 +111,116 @@ describe("QubeHubClient requests", () => {
   });
 });
 
+describe("lead writes and contact lookup", () => {
+  const leadRow = {
+    id: 42,
+    originalId: null,
+    externalLeadId: null,
+    source: "website",
+    name: "Maria Novak",
+    phone: "+35799000000",
+    email: "maria@example.com",
+    statusId: 7,
+    statusCode: "LOST",
+    statusLabel: "Lost",
+    referralAgencyId: null,
+    referralAgencyName: null,
+    createdAt: "2026-12-01T09:00:00.000Z",
+    updatedAt: "2026-12-15T09:00:00.000Z",
+  };
+
+  it("patches a lead's own fields and unwraps the lead row", async () => {
+    const { fetch, calls } = mockFetch(() => jsonResponse(200, { data: leadRow }));
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    const lead = await client.leads.update(42, { statusId: 7, lostReason: "BUDGET_MISMATCH", fieldMask: ["callTime"] });
+
+    expect(lead.statusId).toBe(7);
+    expect(calls[0]?.url.pathname).toBe("/api/data/v1/leads/42");
+    expect(calls[0]?.init.method).toBe("PATCH");
+    expect(calls[0]?.init.body).toBe('{"statusId":7,"lostReason":"BUDGET_MISMATCH","fieldMask":["callTime"]}');
+  });
+
+  it("surfaces a refused status change with its violations", async () => {
+    const { fetch } = mockFetch(() =>
+      jsonResponse(422, {
+        code: 422,
+        message: "A lost lead needs a lost reason",
+        error_code: "LOST_REASON_REQUIRED",
+        details: { violations: [{ code: "LOST_REASON_REQUIRED" }] },
+      }),
+    );
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    const error = await client.leads.update(42, { statusId: 7 }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(QubeHubApiError);
+    expect((error as QubeHubApiError).errorCode).toBe("LOST_REASON_REQUIRED");
+    expect((error as QubeHubApiError).details).toEqual({ violations: [{ code: "LOST_REASON_REQUIRED" }] });
+  });
+
+  it("reads the lead reference", async () => {
+    const reference = {
+      statuses: [{ id: 7, code: "LOST", label: "Lost", pipeline: "BOTH", isClosed: true, writable: true }],
+      lostReasons: ["NO_ANSWER", "BUDGET_MISMATCH"],
+      priorities: ["low", "medium", "high"],
+    };
+    const { fetch, calls } = mockFetch(() => jsonResponse(200, { data: reference }));
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    expect(await client.leads.getReference()).toEqual(reference);
+    expect(calls[0]?.url.pathname).toBe("/api/data/v1/lead-reference");
+  });
+
+  it("lists, adds and removes a lead's interests with an items body", async () => {
+    const interest = {
+      id: 3,
+      projectId: 128,
+      projectOriginalId: "acme-erp:P-MARINA",
+      projectName: "Marina Heights",
+      unitId: 3793,
+      unitOriginalId: "acme-erp:U-A-1.01",
+      unitName: "Apartment A-1.01",
+      createdAt: "2026-12-15T09:00:00.000Z",
+    };
+    const { fetch, calls } = mockFetch(() => jsonResponse(200, { data: [interest] }));
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    expect(await client.leads.listInterests(42)).toEqual([interest]);
+    await client.leads.addInterests(42, [{ unitOriginalId: "acme-erp:U-A-1.01" }, { projectId: 128 }]);
+    await client.leads.removeInterests(42, [{ unitId: 3793 }]);
+
+    expect(calls.map((call) => `${call.init.method} ${call.url.pathname}`)).toEqual([
+      "GET /api/data/v1/leads/42/interests",
+      "POST /api/data/v1/leads/42/interests",
+      "POST /api/data/v1/leads/42/interests/remove",
+    ]);
+    expect(calls[1]?.init.body).toBe('{"items":[{"unitOriginalId":"acme-erp:U-A-1.01"},{"projectId":128}]}');
+    expect(calls[2]?.init.body).toBe('{"items":[{"unitId":3793}]}');
+  });
+
+  it("refuses an invalid lead id before any request", async () => {
+    const { fetch, calls } = mockFetch(() => jsonResponse(200, {}));
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    await expect(client.leads.update(1.5, { note: "Called back" })).rejects.toThrow(TypeError);
+    await expect(client.leads.addInterests(0, [{ projectId: 1 }])).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("looks a contact up by phone, encoding the plus sign", async () => {
+    const { fetch, calls } = mockFetch(() => jsonResponse(200, { data: [] }));
+    const client = new QubeHubClient({ host: "acme.qubehub.ai", apiKey: "k", fetch });
+
+    const matches = await client.contacts.lookup({ phone: "+357 99 000000" });
+
+    expect(matches).toEqual([]);
+    expect(calls[0]?.url.pathname).toBe("/api/data/v1/contacts/lookup");
+    expect(calls[0]?.url.search).toBe("?phone=%2B357+99+000000");
+    expect(calls[0]?.url.searchParams.get("phone")).toBe("+357 99 000000");
+  });
+});
+
 describe("QubeHubClient transport security", () => {
   it("refuses plain http to any host but a loopback one", () => {
     expect(() => new QubeHubClient({ host: "http://acme.qubehub.ai", apiKey: "k" })).toThrow(/must use https/);

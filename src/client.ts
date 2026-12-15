@@ -1,11 +1,17 @@
 import { QubeHubApiError } from "./errors.js";
 import { isRecord } from "./guards.js";
 import type {
+  ContactLookupQuery,
+  ContactMatch,
   DataEnvelope,
   Lead,
   LeadGetParams,
+  LeadInterest,
+  LeadInterestTarget,
   LeadListItem,
   LeadListParams,
+  LeadReference,
+  LeadUpdate,
   Page,
   Project,
   ProjectListItem,
@@ -54,8 +60,8 @@ export interface RequestOptions {
 /**
  * A client for the QubeHub Partner Data API v1.
  *
- * The resource helpers cover the common reads; `request()` reaches any other
- * operation listed in your tenant's OpenAPI document.
+ * The resource helpers cover the common reads and the lead writes; `request()`
+ * reaches any other operation listed in your tenant's OpenAPI document.
  */
 export class QubeHubClient {
   readonly baseUrl: string;
@@ -93,6 +99,33 @@ export class QubeHubClient {
       this.paginate<LeadListItem>("/leads", { ...params }),
     get: async (id: number, params: LeadGetParams = {}): Promise<Lead> =>
       (await this.request<DataEnvelope<Lead>>("GET", `/leads/${encodeId(id)}`, { query: { ...params } })).data,
+    /**
+     * Applied as a manager's edit in the CRM: the same transition rules, history, webhooks and
+     * automations. Needs `leads:write`. Answers the lead as `list()` returns it.
+     */
+    update: async (id: number, update: LeadUpdate): Promise<LeadListItem> =>
+      (await this.request<DataEnvelope<LeadListItem>>("PATCH", `/leads/${encodeId(id)}`, { body: update })).data,
+    /** The status ids, lost reasons and priorities an update may name. */
+    getReference: async (): Promise<LeadReference> =>
+      (await this.request<DataEnvelope<LeadReference>>("GET", "/lead-reference")).data,
+    /** The lead's interests, oldest first. */
+    listInterests: async (id: number): Promise<LeadInterest[]> =>
+      (await this.request<DataEnvelope<LeadInterest[]>>("GET", `/leads/${encodeId(id)}/interests`)).data,
+    /** Idempotent; needs `leads:write`. Answers the lead's interests after the call. */
+    addInterests: async (id: number, items: readonly LeadInterestTarget[]): Promise<LeadInterest[]> =>
+      (await this.request<DataEnvelope<LeadInterest[]>>("POST", `/leads/${encodeId(id)}/interests`, { body: { items } })).data,
+    /** Idempotent: an item the lead does not hold is not an error. Needs `leads:write`. Answers the lead's interests after the call. */
+    removeInterests: async (id: number, items: readonly LeadInterestTarget[]): Promise<LeadInterest[]> =>
+      (await this.request<DataEnvelope<LeadInterest[]>>("POST", `/leads/${encodeId(id)}/interests/remove`, { body: { items } })).data,
+  };
+
+  readonly contacts = {
+    /**
+     * Every contact matching the email or phone, oldest first, with its leads, their deals and the
+     * units the person owns; an empty list when nobody matches. Needs `leads:read` and `deals:read`.
+     */
+    lookup: async (query: ContactLookupQuery): Promise<ContactMatch[]> =>
+      (await this.request<DataEnvelope<ContactMatch[]>>("GET", "/contacts/lookup", { query: { ...query } })).data,
   };
 
   constructor(options: QubeHubClientOptions) {
